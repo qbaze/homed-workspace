@@ -340,11 +340,9 @@ class Tray:
             for name, it in self.total_items.items():
                 td, mo = totals.get(name, (0, 0))
                 if mo > 0:
-                    # monospace + padded name so the today/month times line up;
-                    # the currently-tracked client stays bright (sensitive), the
-                    # rest are dimmed.
-                    it.get_child().set_markup(
-                        f"<tt>{name:<10}{_fmt_secs(td)}/{_fmt_secs(mo)}</tt>")
+                    # self-describing (dbusmenu renders plain text, so columns can't
+                    # align); the tracked client stays bright, the rest dimmed.
+                    it.set_label(f"{name} — today {_fmt_secs(td)} · month {_fmt_secs(mo)}")
                     it.set_sensitive(name == tag)
                     it.set_visible(True)
                 else:
@@ -407,10 +405,7 @@ class Tray:
             self.time_parent = Gtk.MenuItem(label="Time")   # label gets the live counter
             sub = Gtk.Menu()
             for name, _st in clients:
-                it = Gtk.MenuItem(); it.set_sensitive(False)
-                lbl = Gtk.Label(xalign=0); lbl.set_use_markup(True)
-                lbl.set_markup(f"<tt>{name}</tt>")
-                it.add(lbl)
+                it = Gtk.MenuItem(label=name); it.set_sensitive(False)
                 self.total_items[name] = it
                 sub.append(it)
             if clients:
@@ -418,12 +413,6 @@ class Tray:
             self.stop_item = Gtk.MenuItem(label="Stop tracking")
             self.stop_item.connect("activate", lambda *_: (sh(["timew", "stop"]), self._tick()))
             sub.append(self.stop_item)
-            for lbl_txt, rng in (("Summary — today", ":day"),
-                                 ("Summary — month", ":month")):
-                smi = Gtk.MenuItem(label=lbl_txt)
-                smi.connect("activate", lambda _w, r=rng: subprocess.Popen(
-                    ["xfce4-terminal", "--hold", "-x", "homed-workspace-timesum", r]))
-                sub.append(smi)
             self.time_parent.set_submenu(sub)
             m.append(self.time_parent)
 
