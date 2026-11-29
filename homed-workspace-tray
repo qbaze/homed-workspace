@@ -327,6 +327,7 @@ class Tray:
         self.total_items = {}
         self.active_items = {}
         self.time_parent = None
+        self._menu_client = None    # which client the Phase submenu was built for
         self.rebuild()
         # Event-driven refresh, no polling: watch the timewarrior data dir via
         # inotify (Gio, wired into the GLib loop) and refresh the time rows the
@@ -356,8 +357,14 @@ class Tray:
         return False   # one-shot
 
     def _tick(self):
-        # update the panel label + time submenu in place; never rebuild here
+        # refresh labels in place; rebuild only when the current client changes
         try:
+            cur = (current_ws() or "").strip()
+            if shutil.which("timew"):
+                cc = cur if self._is_active_client(cur) else None
+                if cc != self._menu_client:
+                    GLib.idle_add(self.rebuild)   # client changed -> Phase submenu is stale
+                    return True
             client, phase = timew_status()
             # No polling -> show the start time ("od HH:MM"), not a ticking elapsed
             since = ""
@@ -371,10 +378,9 @@ class Tray:
                 self.time_parent.set_label(f"Time  —  {label}" if client else "Time")
             if self.stop_item is not None:
                 self.stop_item.set_sensitive(bool(client))
-            # keep the ▶ (current) / ● (active) marker on the right row as you switch
-            cur = (current_ws() or "").strip()
+            # marker on client rows: ▶ current (no "switch"), ● other active
             for name, mi in self.active_items.items():
-                mi.set_label(f"{'▶' if name == cur else '●'}  {name}  —  switch")
+                mi.set_label(f"▶  {name}" if name == cur else f"●  {name}  —  switch")
             totals = timew_totals()
             for name, it in self.total_items.items():
                 td, mo = totals.get(name, (0, 0))
@@ -413,8 +419,9 @@ class Tray:
             # dbusmenu renders labels as plain text (no color markup, no color
             # emoji), so distinguish by glyph: ▶ current, ● active, ○ otherwise.
             if state == "active":
-                glyph = "▶" if name == cur else "●"
-                mi = Gtk.MenuItem(label=f"{glyph}  {name}  —  switch")
+                # the current workspace (▶) gets no "switch" — you're already there
+                mi = Gtk.MenuItem(label=f"▶  {name}" if name == cur
+                                  else f"●  {name}  —  switch")
                 mi.connect("activate", lambda _w, n=name: switch_ws(n))
                 self.active_items[name] = mi
             elif state == "absent":
@@ -460,6 +467,7 @@ class Tray:
             sub.append(sep_item())
             cur_ws = (current_ws() or "").strip()
             cur_client = cur_ws if any(n == cur_ws and s == "active" for n, s in clients) else None
+            self._menu_client = cur_client   # remember what the Phase submenu is built for
             curph = _client_phase(cur_client) if cur_client else ""
             customs = [p for p in (_recent_phases(cur_client) if cur_client else [])
                        if p not in PRESET_PHASES]
