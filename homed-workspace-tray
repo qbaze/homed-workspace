@@ -271,8 +271,11 @@ class Tray:
         self.total_items = {}
         self.time_parent = None
         self.rebuild()
+        # Refresh the time rows on menu open where the panel delivers that event
+        # (connected per-menu in rebuild). XFCE's StatusNotifier usually renders an
+        # exported copy and never fires it locally, so keep a slow timer as a net.
         if shutil.which("timew"):
-            GLib.timeout_add_seconds(10, self._tick)
+            GLib.timeout_add_seconds(30, self._tick)
 
     def _tick(self):
         # update the panel label + time submenu in place; never rebuild here
@@ -365,6 +368,8 @@ class Tray:
         q = Gtk.MenuItem(label="Quit"); q.connect("activate", lambda *_: Gtk.main_quit())
         m.append(q)
 
+        if shutil.which("timew"):
+            m.connect("show", lambda *_: self._tick())   # best-effort refresh on open
         m.show_all()
         self.ind.set_menu(m)
         self._tick()   # populate the time rows immediately (and hide empty ones)
