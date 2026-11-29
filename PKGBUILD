@@ -51,6 +51,7 @@ package() {
     install -Dm755 homed-workspace-tray   "$pkgdir/usr/bin/homed-workspace-tray"
     install -Dm755 homed-workspace-tidy   "$pkgdir/usr/bin/homed-workspace-tidy"
     install -Dm755 homed-workspace-timetrack "$pkgdir/usr/bin/homed-workspace-timetrack"
+    install -Dm755 homed-workspace-timesum   "$pkgdir/usr/bin/homed-workspace-timesum"
     # shared library
     install -Dm644 lib/lib.sh "$pkgdir/usr/lib/homed-workspace/lib.sh"
     # systemd --user unit (opt-in)
