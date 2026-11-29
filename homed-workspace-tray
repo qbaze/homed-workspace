@@ -294,6 +294,12 @@ def do_logout(name, after):
         # rule lets wheel run this helper via pkexec without a password.
         r = subprocess.run(["pkexec", "/usr/bin/homed-workspace-deactivate", name])
         if r.returncode == 0:
+            # the client's workspace is gone now; stop its clock explicitly instead
+            # of waiting for the daemon to notice the workspace vanished.
+            if shutil.which("timew"):
+                c, _ = timew_status()
+                if c == name:
+                    sh(["timew", "stop"])
             sync_ws()              # recompute from truth (drops this client + orphans)
         else:
             GLib.idle_add(notify, f"could not log out {name}")
