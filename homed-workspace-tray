@@ -298,6 +298,18 @@ class Tray:
                 self._mon.connect("changed", lambda *a: self._tick())
             except Exception:
                 pass
+        # Prune phantom workspaces left over from an unclean shutdown (power loss):
+        # XFCE restores the client workspace names from xfconf, but those clients
+        # aren't logged in. Reconcile to truth (main user + active clients) shortly
+        # after login, once xfwm has finished restoring them.
+        GLib.timeout_add_seconds(3, self._startup_sync)
+
+    def _startup_sync(self):
+        try:
+            sync_ws(); self.rebuild()
+        except Exception:
+            pass
+        return False   # one-shot
 
     def _tick(self):
         # update the panel label + time submenu in place; never rebuild here
