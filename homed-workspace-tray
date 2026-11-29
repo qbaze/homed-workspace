@@ -210,6 +210,21 @@ def _client_phase(client):
         return extra[-1] if extra else ""
     return ""
 
+def _recent_phases(client):
+    # distinct phases this client has used this month, most recent first
+    if not client or not shutil.which("timew"):
+        return []
+    try:
+        data = json.loads(sh(["timew", "export", ":month", client]) or "[]")
+    except Exception:
+        return []
+    seen = []
+    for iv in reversed(data):
+        for t in (iv.get("tags") or []):
+            if t != client and t not in seen:
+                seen.append(t)
+    return seen
+
 def set_phase(client, phase):
     # re-tag the ongoing work: stop, then restart as "client [phase]"
     phase = (phase or "").strip().replace(" ", "-")
@@ -439,21 +454,29 @@ class Tray:
             sub.append(self.stop_item)
 
             # Phase ▸ — set a second tag (e.g. presales) on the current client's work.
-            # Always enabled; the target client is resolved live on click (the menu
-            # is only rebuilt on actions, so a build-time "are we on a client" check
-            # would be stale after a plain workspace switch).
+            # Always enabled; target client resolved live on click. The ● marks the
+            # current phase and recently-used phases are listed; both reflect the
+            # client you're on at build time, so _apply_phase rebuilds after a change.
             sub.append(sep_item())
+            cur_ws = (current_ws() or "").strip()
+            cur_client = cur_ws if any(n == cur_ws and s == "active" for n, s in clients) else None
+            curph = _client_phase(cur_client) if cur_client else ""
+            phases = list(PRESET_PHASES)
+            if cur_client:
+                for p in _recent_phases(cur_client):
+                    if p not in phases:
+                        phases.append(p)
             ph = Gtk.MenuItem(label="Phase")
             psub = Gtk.Menu()
-            for p in PRESET_PHASES:
-                pit = Gtk.MenuItem(label=p)
+            for p in phases:
+                pit = Gtk.MenuItem(label=f"{'●' if p == curph else '○'}  {p}")
                 pit.connect("activate", lambda _w, pp=p: self._apply_phase(pp))
                 psub.append(pit)
             psub.append(sep_item())
             nit = Gtk.MenuItem(label="New phase…")
             nit.connect("activate", lambda *_: self._phase_dialog())
             psub.append(nit)
-            zit = Gtk.MenuItem(label="No phase")
+            zit = Gtk.MenuItem(label=f"{'●' if cur_client and not curph else '○'}  No phase")
             zit.connect("activate", lambda *_: self._apply_phase(""))
             psub.append(zit)
             ph.set_submenu(psub)
@@ -484,8 +507,12 @@ class Tray:
         cur = (current_ws() or "").strip()
         if not self._is_active_client(cur):
             notify("switch to a client workspace to set its phase"); return
-        set_phase(cur, phase)
-        self._tick()
+        # run timew off the UI thread (stop+start is ~1-2s); rebuild to refresh the
+        # ● marker and pick up a newly-named phase.
+        def worker():
+            set_phase(cur, phase)
+            GLib.idle_add(self.rebuild)
+        threading.Thread(target=worker, daemon=True).start()
 
     def _phase_dialog(self):
         cur = (current_ws() or "").strip()
