@@ -106,6 +106,11 @@ evaluate() {
       log "$cur_tag paused (idle ${idle}s)"
       idle_paused=$cur_tag
       stop_tag
+      # backdate the end to when idle actually began, so the AFK time (everything
+      # from idle-start until we noticed) isn't counted. Harmless no-op if that
+      # would put the end before the interval's start.
+      local t; t=$(date -d "@$(( $(date +%s) - idle ))" +%Y-%m-%dT%H:%M:%S)
+      timew modify end @1 "$t" >/dev/null 2>&1 || true
     fi
   elif [[ -n $target ]]; then
     if [[ $target != "$cur_tag" ]]; then      # active -> (re)start this client
