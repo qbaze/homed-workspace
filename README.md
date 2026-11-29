@@ -154,7 +154,7 @@ runs `timew start <client>`, switch away and it stops. The data lives in **your*
 stays private to you.
 
 ```sh
-sudo pacman -S timewarrior xorg-xprintidle   # xprintidle enables idle-stop
+sudo pacman -S timew xprintidle   # 'timew' is Arch's timewarrior; xprintidle enables idle-stop
 systemctl --user enable --now homed-workspace-timetrack.service
 ```
 

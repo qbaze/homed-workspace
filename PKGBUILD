@@ -13,8 +13,8 @@ depends=('bash' 'systemd' 'polkit' 'wmctrl' 'xorg-xhost' 'xfce4-terminal'
 optdepends=('pipewire-pulse: shared audio socket for client sessions (auto-configured)'
             'xorg-xprop: event-driven workspace notifications on X11 (else polling)'
             'xdotool: more robust active-workspace detection on X11'
-            'timewarrior: per-client time tracking (homed-workspace-timetrack)'
-            'xorg-xprintidle: idle-stop for time tracking on X11'
+            'timew: per-client time tracking (homed-workspace-timetrack)'
+            'xprintidle: idle-stop for time tracking on X11'
             'sway: workspace detection & notifications on Sway'
             'hyprland: workspace detection on Hyprland')
 makedepends=('git')
