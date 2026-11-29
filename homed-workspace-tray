@@ -273,6 +273,7 @@ class Tray:
         # live counter is the panel label next to the icon, set in _tick.
         self.stop_item = None
         self.total_items = {}
+        self.active_items = {}
         self.time_parent = None
         self.rebuild()
         # Event-driven refresh, no polling: watch the timewarrior data dir via
@@ -305,6 +306,10 @@ class Tray:
                 self.time_parent.set_label(f"Time  —  {label}" if tag else "Time")
             if self.stop_item is not None:
                 self.stop_item.set_sensitive(bool(tag))
+            # keep the ▶ (current) / ● (active) marker on the right row as you switch
+            cur = (current_ws() or "").strip()
+            for name, mi in self.active_items.items():
+                mi.set_label(f"{'▶' if name == cur else '●'}  {name}  —  switch")
             totals = timew_totals()
             for name, it in self.total_items.items():
                 td, mo = totals.get(name, (0, 0))
@@ -327,23 +332,31 @@ class Tray:
         self.stop_item = None
         self.total_items = {}
 
-        # group: active first, then inactive, then absent — each group alphabetical
+        # group: active first, then inactive, then absent — each group alphabetical.
+        # Dim text headers mark the groups (dbusmenu doesn't reliably render
+        # separators in the XFCE tray; plain-text rows always show).
         rank = {"active": 0, "absent": 2}
+        headers = {0: "— active —", 1: "— inactive —", 2: "— absent —"}
         clients = sorted(list_clients(), key=lambda c: (rank.get(c[1], 1), c[0]))
+        cur = (current_ws() or "").strip()   # the workspace you're on right now
+        self.active_items = {}
         if not clients:
             mi = Gtk.MenuItem(label="(no homed clients)"); mi.set_sensitive(False)
             m.append(mi)
         prev = None
         for name, state in clients:
             r = rank.get(state, 1)
-            if prev is not None and r != prev:
-                m.append(Gtk.SeparatorMenuItem())   # separate the groups
+            if r != prev:
+                h = Gtk.MenuItem(label=headers[r]); h.set_sensitive(False)
+                m.append(h)
             prev = r
+            # dbusmenu renders labels as plain text (no color markup, no color
+            # emoji), so distinguish by glyph: ▶ current, ● active, ○ otherwise.
             if state == "active":
-                # 🟢 instead of a colored ● — dbusmenu strips color markup, but the
-                # emoji carries its own color through plain text.
-                mi = Gtk.MenuItem(label=f"🟢  {name}  —  switch")
+                glyph = "▶" if name == cur else "●"
+                mi = Gtk.MenuItem(label=f"{glyph}  {name}  —  switch")
                 mi.connect("activate", lambda _w, n=name: switch_ws(n))
+                self.active_items[name] = mi
             elif state == "absent":
                 mi = Gtk.MenuItem(label=f"○  {name}  (home absent)")
                 mi.set_sensitive(False)
