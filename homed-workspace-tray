@@ -256,20 +256,23 @@ def timew_totals():
         return {}
     today = datetime.date.today()
     now = datetime.datetime.now(datetime.timezone.utc)
+    names = {n for n, _ in list_clients()}   # group by the client tag, not tags[0]
     res = {}
     for iv in data:
         tags = iv.get("tags") or []
         start = _tw_time(iv.get("start", ""))
         if not tags or not start:
             continue
+        client = next((t for t in tags if t in names), None)
+        if not client:
+            continue                          # non-client work (e.g. "internal")
         end = _tw_time(iv.get("end", "")) or now      # open interval -> up to now
         secs = max(0, (end - start).total_seconds())
-        tag = tags[0]
-        td, mo = res.get(tag, (0, 0))
+        td, mo = res.get(client, (0, 0))
         mo += secs
         if start.astimezone().date() == today:
             td += secs
-        res[tag] = (td, mo)
+        res[client] = (td, mo)
     return res
 
 # --- actions (slow bits off the main loop) -----------------------------------
