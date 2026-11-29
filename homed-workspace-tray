@@ -67,6 +67,12 @@ def current_ws():
             return f[9].strip()
     return ""
 
+def sep_item():
+    # XFCE's StatusNotifier doesn't render GtkSeparatorMenuItem, so fake a divider
+    # with a dim, non-interactive line of box-drawing chars (plain text always shows).
+    it = Gtk.MenuItem(label="─" * 16); it.set_sensitive(False)
+    return it
+
 def _apply_ws(names):
     # Set NAMES before COUNT. If count rises before the names array holds the new
     # entry, xfwm auto-generates a default "Workspace N" label for the new slot.
@@ -365,7 +371,7 @@ class Tray:
         for name, state in clients:
             r = rank.get(state, 1)
             if prev is not None and r != prev:
-                m.append(Gtk.SeparatorMenuItem())   # separate the groups
+                m.append(sep_item())   # separate the groups
             prev = r
             # dbusmenu renders labels as plain text (no color markup, no color
             # emoji), so distinguish by glyph: ▶ current, ● active, ○ otherwise.
@@ -384,7 +390,7 @@ class Tray:
 
         active = [n for n, s in clients if s == "active"]
         if active:
-            m.append(Gtk.SeparatorMenuItem())
+            m.append(sep_item())
             out = Gtk.MenuItem(label="Log out a client")
             sub = Gtk.Menu()
             for n in active:
@@ -397,7 +403,7 @@ class Tray:
         # time tracking -> its own submenu; the live counter sits in the panel label.
         # Per-client today/month rows are filled + shown/hidden by _tick().
         if shutil.which("timew"):
-            m.append(Gtk.SeparatorMenuItem())
+            m.append(sep_item())
             self.time_parent = Gtk.MenuItem(label="Time")   # label gets the live counter
             sub = Gtk.Menu()
             for name, _st in clients:
@@ -408,7 +414,7 @@ class Tray:
                 self.total_items[name] = it
                 sub.append(it)
             if clients:
-                sub.append(Gtk.SeparatorMenuItem())
+                sub.append(sep_item())
             self.stop_item = Gtk.MenuItem(label="Stop tracking")
             self.stop_item.connect("activate", lambda *_: (sh(["timew", "stop"]), self._tick()))
             sub.append(self.stop_item)
@@ -419,7 +425,7 @@ class Tray:
             self.time_parent.set_submenu(sub)
             m.append(self.time_parent)
 
-        m.append(Gtk.SeparatorMenuItem())
+        m.append(sep_item())
         t = Gtk.MenuItem(label="Tidy windows to workspaces")
         t.connect("activate", lambda *_: self._tidy())
         m.append(t)
