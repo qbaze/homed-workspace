@@ -6,10 +6,15 @@
 # never in a client home — so it survives `homectl remove` and stays private to
 # you. Meant to run as a `systemctl --user` service (opt-in), like notify/overlay.
 #
+# Workspace switches are detected event-driven (watch_ws / xprop -spy on X11) —
+# no polling. The only periodic work is the idle check, and only while an interval
+# is open; on the main workspace the daemon just sleeps on the event stream.
+#
 # Config (env — set in the unit, ~/.config/environment.d/*.conf, or a drop-in):
-#   HW_TIMETRACK_POLL=5       seconds between checks (switch granularity)
 #   HW_TIMETRACK_IDLE=600     pause tracking after this many idle seconds
 #                             (X11 only, needs xprintidle); 0 disables idle-stop
+#   HW_TIMETRACK_POLL=30      idle re-check interval while tracking (only bounds how
+#                             fast idle is noticed; switches are already instant)
 #   HW_TIMETRACK_IGNORE=""    space-separated workspace names to never track
 set -uo pipefail
 
@@ -21,8 +26,8 @@ source "$_LIB"   # is_client, current_ws
 command -v timew >/dev/null 2>&1 || {
   echo "timetrack: timewarrior (timew) is not installed" >&2; exit 1; }
 
-POLL=${HW_TIMETRACK_POLL:-5}
 IDLE_MAX=${HW_TIMETRACK_IDLE:-600}
+IDLE_POLL=${HW_TIMETRACK_POLL:-30}    # idle re-check cadence while tracking
 IGNORE=" ${HW_TIMETRACK_IGNORE:-} "   # padded so *" name "* matching is exact
 
 # --- attach to the graphical session (wmctrl/xdotool/xprintidle need DISPLAY) --
@@ -59,14 +64,13 @@ fi
 # so time doesn't keep accruing after the session ends.
 trap 'stop_tag; exit 0' TERM INT
 
-while :; do
+# Decide what should be tracked for the currently active workspace.
+evaluate() {
+  local ws target=""
   ws=$(current_ws 2>/dev/null || true)
-
-  target=""
   if [[ -n $ws && $ws != "$me" && $IGNORE != *" $ws "* ]] && is_client "$ws"; then
     target=$ws
   fi
-
   if [[ $IDLE_MAX -gt 0 && -n $target && $(idle_s) -ge $IDLE_MAX ]]; then
     [[ -n $cur_tag ]] && stop_tag           # idle on a client ws -> pause
   elif [[ -n $target ]]; then
@@ -74,6 +78,18 @@ while :; do
   else
     [[ -n $cur_tag ]] && stop_tag           # off any client ws -> stop
   fi
+}
 
-  sleep "$POLL"
+evaluate                     # settle initial state (daemon may start already on a client)
+
+# Event loop: block on the workspace-change stream, waking either when the active
+# workspace changes (instant) or, only while tracking, every IDLE_POLL seconds to
+# re-check idle. No busy polling; nothing at all while sitting on the main user.
+exec 3< <(watch_ws)
+while :; do
+  wait_s=86400                                   # effectively "sleep until a switch"
+  [[ $IDLE_MAX -gt 0 && -n $cur_tag ]] && wait_s=$IDLE_POLL
+  IFS= read -r -t "$wait_s" -u 3 _; rc=$?
+  (( rc > 0 && rc <= 128 )) && { echo "watch_ws ended; restarting" >&2; exit 1; }  # EOF
+  evaluate                                       # rc 0 (switch) or >128 (idle tick)
 done
