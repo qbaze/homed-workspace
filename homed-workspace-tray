@@ -180,7 +180,7 @@ def timew_status():
     return (tag or "?", _fmt_dur(sh(["timew", "get", "dom.active.duration"]).strip()))
 
 def _fmt_secs(s):
-    s = int(s); return f"{s // 3600}:{(s % 3600) // 60:02d}"
+    s = int(s); return f"{s // 3600:02d}:{(s % 3600) // 60:02d}"
 
 def _tw_time(s):
     # timewarrior timestamps are UTC, e.g. 20261129T090953Z
@@ -288,9 +288,9 @@ class Tray:
             for name, it in self.total_items.items():
                 td, mo = totals.get(name, (0, 0))
                 if mo > 0:
-                    # monospace so client / today / month line up in columns
+                    # monospace + padded name so the today/month times line up
                     it.get_child().set_markup(
-                        f"<tt>{name:<12}{_fmt_secs(td):>7}{_fmt_secs(mo):>8}</tt>")
+                        f"<tt>{name:<10}{_fmt_secs(td)}/{_fmt_secs(mo)}</tt>")
                     it.set_visible(True)
                 else:
                     it.set_visible(False)
@@ -337,11 +337,6 @@ class Tray:
             m.append(Gtk.SeparatorMenuItem())
             self.time_parent = Gtk.MenuItem(label="Time")   # label gets the live counter
             sub = Gtk.Menu()
-            if clients:
-                hdr = Gtk.MenuItem(); hdr.set_sensitive(False)
-                hl = Gtk.Label(xalign=0); hl.set_use_markup(True)
-                hl.set_markup(f"<tt>{'':<12}{'today':>7}{'month':>8}</tt>")
-                hdr.add(hl); sub.append(hdr)
             for name, _st in clients:
                 it = Gtk.MenuItem(); it.set_sensitive(False)
                 lbl = Gtk.Label(xalign=0); lbl.set_use_markup(True)
