@@ -47,6 +47,9 @@ fi
 
 me=$(id -un)
 cur_tag=""
+idle_paused=""        # client whose clock we paused for idle (so we can resume it)
+
+log() { printf 'timetrack: %s\n' "$*" >&2; }   # -> journal (journalctl --user -u ...)
 
 idle_s() {  # idle seconds, or 0 when idle-stop is off / unavailable
   [[ $IDLE_MAX -gt 0 ]] && command -v xprintidle >/dev/null 2>&1 || { echo 0; return; }
@@ -91,17 +94,28 @@ trap 'stop_tag; exit 0' TERM INT
 
 # Decide what should be tracked for the currently active workspace.
 evaluate() {
-  local ws target=""
+  local ws target="" idle=0
   ws=$(current_ws 2>/dev/null || true)
   if [[ -n $ws && $ws != "$me" && $IGNORE != *" $ws "* ]] && is_client "$ws"; then
     target=$ws
   fi
-  if [[ $IDLE_MAX -gt 0 && -n $target && $(idle_s) -ge $IDLE_MAX ]]; then
-    [[ -n $cur_tag ]] && stop_tag           # idle on a client ws -> pause
+  [[ $IDLE_MAX -gt 0 ]] && idle=$(idle_s)
+
+  if [[ $IDLE_MAX -gt 0 && -n $target && $idle -ge $IDLE_MAX ]]; then
+    if [[ -n $cur_tag ]]; then               # active on a client but idle -> pause
+      log "$cur_tag paused (idle ${idle}s)"
+      idle_paused=$cur_tag
+      stop_tag
+    fi
   elif [[ -n $target ]]; then
-    [[ $target != "$cur_tag" ]] && start_tag "$target"   # active -> time this client
+    if [[ $target != "$cur_tag" ]]; then      # active -> (re)start this client
+      start_tag "$target"
+      [[ $idle_paused == "$target" ]] && log "$target resumed"
+      idle_paused=""
+    fi
   else
-    [[ -n $cur_tag ]] && stop_tag           # off any client ws -> stop
+    [[ -n $cur_tag ]] && stop_tag             # off any client ws -> stop
+    idle_paused=""
   fi
 }
 
@@ -113,7 +127,8 @@ evaluate                     # settle initial state (daemon may start already on
 exec 3< <(watch_ws)
 while :; do
   wait_s=86400                                   # effectively "sleep until a switch"
-  [[ $IDLE_MAX -gt 0 && -n $cur_tag ]] && wait_s=$IDLE_POLL
+  # poll for idle while tracking, and also while paused (to catch activity resume)
+  [[ $IDLE_MAX -gt 0 && ( -n $cur_tag || -n $idle_paused ) ]] && wait_s=$IDLE_POLL
   IFS= read -r -t "$wait_s" -u 3 _; rc=$?
   (( rc > 0 && rc <= 128 )) && { echo "watch_ws ended; restarting" >&2; exit 1; }  # EOF
   evaluate                                       # rc 0 (switch) or >128 (idle tick)
