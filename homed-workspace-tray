@@ -265,8 +265,8 @@ class Tray:
         self.ind.set_title("Workspace clients")
         # references to the dynamic time rows, refreshed in place on a timer so the
         # menu never has to be rebuilt (rebuilding a shown AppIndicator menu makes
-        # it vanish under the pointer; set_label on existing items is safe).
-        self.time_item = None
+        # it vanish under the pointer; set_label on existing items is safe). The
+        # live counter is the panel label next to the icon, set in _tick.
         self.stop_item = None
         self.total_items = {}
         self.rebuild()
@@ -274,12 +274,11 @@ class Tray:
             GLib.timeout_add_seconds(10, self._tick)
 
     def _tick(self):
-        # update time labels in place; never rebuild here
+        # update the panel label + time submenu in place; never rebuild here
         try:
             tag, dur = timew_status()
-            if self.time_item is not None:
-                self.time_item.set_label(f"⏱  {tag}  —  {dur}" if tag
-                                         else "⏱  not tracking")
+            # live counter next to the panel icon (empty when not tracking)
+            self.ind.set_label(f"{tag}  {dur}" if tag else "", "")
             if self.stop_item is not None:
                 self.stop_item.set_sensitive(bool(tag))
             totals = timew_totals()
@@ -296,19 +295,8 @@ class Tray:
 
     def rebuild(self):
         m = Gtk.Menu()
-        self.time_item = None
         self.stop_item = None
         self.total_items = {}
-
-        # time tracking rows (if timewarrior is installed). Labels are placeholders;
-        # _tick() fills and keeps them current without rebuilding the menu.
-        if shutil.which("timew"):
-            self.time_item = Gtk.MenuItem(label="⏱  …"); self.time_item.set_sensitive(False)
-            m.append(self.time_item)
-            self.stop_item = Gtk.MenuItem(label="Stop tracking")
-            self.stop_item.connect("activate", lambda *_: (sh(["timew", "stop"]), self._tick()))
-            m.append(self.stop_item)
-            m.append(Gtk.SeparatorMenuItem())
 
         clients = list_clients()
         if not clients:
@@ -338,25 +326,32 @@ class Tray:
             out.set_submenu(sub)
             m.append(out)
 
-        # per-client today / month totals (filled + shown/hidden by _tick)
-        if self.time_item is not None and clients:
+        # time tracking -> its own submenu; the live counter sits in the panel label.
+        # Per-client today/month rows are filled + shown/hidden by _tick().
+        if shutil.which("timew"):
             m.append(Gtk.SeparatorMenuItem())
-            hdr = Gtk.MenuItem(label="Time (today · month)"); hdr.set_sensitive(False)
-            m.append(hdr)
+            tmenu = Gtk.MenuItem(label="Time  ▸")
+            sub = Gtk.Menu()
             for name, _st in clients:
                 it = Gtk.MenuItem(label=name); it.set_sensitive(False)
                 self.total_items[name] = it
-                m.append(it)
+                sub.append(it)
+            if clients:
+                sub.append(Gtk.SeparatorMenuItem())
+            self.stop_item = Gtk.MenuItem(label="Stop tracking")
+            self.stop_item.connect("activate", lambda *_: (sh(["timew", "stop"]), self._tick()))
+            sub.append(self.stop_item)
+            smi = Gtk.MenuItem(label="Summary (today)")
+            smi.connect("activate", lambda *_: subprocess.Popen(
+                ["xfce4-terminal", "--hold", "-x", "timew", "summary", ":day"]))
+            sub.append(smi)
+            tmenu.set_submenu(sub)
+            m.append(tmenu)
 
         m.append(Gtk.SeparatorMenuItem())
         t = Gtk.MenuItem(label="Tidy windows to workspaces")
         t.connect("activate", lambda *_: self._tidy())
         m.append(t)
-        if shutil.which("timew"):
-            ts = Gtk.MenuItem(label="Time summary (today)")
-            ts.connect("activate", lambda *_: subprocess.Popen(
-                ["xfce4-terminal", "--hold", "-x", "timew", "summary", ":day"]))
-            m.append(ts)
         r = Gtk.MenuItem(label="Refresh"); r.connect("activate", lambda *_: self.rebuild())
         m.append(r)
         q = Gtk.MenuItem(label="Quit"); q.connect("activate", lambda *_: Gtk.main_quit())
