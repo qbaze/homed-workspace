@@ -3,7 +3,7 @@
 # clients: click it to activate / switch / log out clients. Workspaces are
 # dynamic (activating creates the workspace, logging out removes it). Meant to
 # autostart in your session and sit in the XFCE panel's notification area.
-import gi, os, getpass, subprocess, threading, time, re, shutil
+import gi, os, getpass, subprocess, threading, time, re, shutil, json, datetime
 gi.require_version("Gtk", "3.0")
 # AppIndicator: prefer the maintained Ayatana fork, fall back to the old one.
 _ind = None
@@ -179,6 +179,43 @@ def timew_status():
     tag = sh(["timew", "get", "dom.active.tag.1"]).strip().strip('"')
     return (tag or "?", _fmt_dur(sh(["timew", "get", "dom.active.duration"]).strip()))
 
+def _fmt_secs(s):
+    s = int(s); return f"{s // 3600}:{(s % 3600) // 60:02d}"
+
+def _tw_time(s):
+    # timewarrior timestamps are UTC, e.g. 20261129T090953Z
+    try:
+        return datetime.datetime.strptime(s, "%Y%m%dT%H%M%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+    except Exception:
+        return None
+
+def timew_totals():
+    # {client: (today_secs, month_secs)} from this month's intervals
+    if not shutil.which("timew"):
+        return {}
+    try:
+        data = json.loads(sh(["timew", "export", ":month"]) or "[]")
+    except Exception:
+        return {}
+    today = datetime.date.today()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    res = {}
+    for iv in data:
+        tags = iv.get("tags") or []
+        start = _tw_time(iv.get("start", ""))
+        if not tags or not start:
+            continue
+        end = _tw_time(iv.get("end", "")) or now      # open interval -> up to now
+        secs = max(0, (end - start).total_seconds())
+        tag = tags[0]
+        td, mo = res.get(tag, (0, 0))
+        mo += secs
+        if start.astimezone().date() == today:
+            td += secs
+        res[tag] = (td, mo)
+    return res
+
 # --- actions (slow bits off the main loop) -----------------------------------
 def do_activate(name, after):
     subprocess.Popen(["xfce4-terminal", "-T", f"activate {name}",
@@ -226,19 +263,51 @@ class Tray:
             _ind.IndicatorCategory.APPLICATION_STATUS)
         self.ind.set_status(_ind.IndicatorStatus.ACTIVE)
         self.ind.set_title("Workspace clients")
+        # references to the dynamic time rows, refreshed in place on a timer so the
+        # menu never has to be rebuilt (rebuilding a shown AppIndicator menu makes
+        # it vanish under the pointer; set_label on existing items is safe).
+        self.time_item = None
+        self.stop_item = None
+        self.total_items = {}
         self.rebuild()
+        if shutil.which("timew"):
+            GLib.timeout_add_seconds(10, self._tick)
+
+    def _tick(self):
+        # update time labels in place; never rebuild here
+        try:
+            tag, dur = timew_status()
+            if self.time_item is not None:
+                self.time_item.set_label(f"⏱  {tag}  —  {dur}" if tag
+                                         else "⏱  not tracking")
+            if self.stop_item is not None:
+                self.stop_item.set_sensitive(bool(tag))
+            totals = timew_totals()
+            for name, it in self.total_items.items():
+                td, mo = totals.get(name, (0, 0))
+                if mo > 0:
+                    it.set_label(f"{name}   today {_fmt_secs(td)} · month {_fmt_secs(mo)}")
+                    it.set_visible(True)
+                else:
+                    it.set_visible(False)
+        except Exception:
+            pass
+        return True   # keep ticking
 
     def rebuild(self):
         m = Gtk.Menu()
+        self.time_item = None
+        self.stop_item = None
+        self.total_items = {}
 
-        # time tracking status (if timewarrior + the timetrack service are set up)
-        tag, dur = timew_status()
-        if tag:
-            ti = Gtk.MenuItem(label=f"⏱  {tag}  —  {dur}"); ti.set_sensitive(False)
-            m.append(ti)
-            stop = Gtk.MenuItem(label="Stop tracking")
-            stop.connect("activate", lambda *_: (sh(["timew", "stop"]), self.rebuild()))
-            m.append(stop)
+        # time tracking rows (if timewarrior is installed). Labels are placeholders;
+        # _tick() fills and keeps them current without rebuilding the menu.
+        if shutil.which("timew"):
+            self.time_item = Gtk.MenuItem(label="⏱  …"); self.time_item.set_sensitive(False)
+            m.append(self.time_item)
+            self.stop_item = Gtk.MenuItem(label="Stop tracking")
+            self.stop_item.connect("activate", lambda *_: (sh(["timew", "stop"]), self._tick()))
+            m.append(self.stop_item)
             m.append(Gtk.SeparatorMenuItem())
 
         clients = list_clients()
@@ -269,6 +338,16 @@ class Tray:
             out.set_submenu(sub)
             m.append(out)
 
+        # per-client today / month totals (filled + shown/hidden by _tick)
+        if self.time_item is not None and clients:
+            m.append(Gtk.SeparatorMenuItem())
+            hdr = Gtk.MenuItem(label="Time (today · month)"); hdr.set_sensitive(False)
+            m.append(hdr)
+            for name, _st in clients:
+                it = Gtk.MenuItem(label=name); it.set_sensitive(False)
+                self.total_items[name] = it
+                m.append(it)
+
         m.append(Gtk.SeparatorMenuItem())
         t = Gtk.MenuItem(label="Tidy windows to workspaces")
         t.connect("activate", lambda *_: self._tidy())
@@ -285,6 +364,7 @@ class Tray:
 
         m.show_all()
         self.ind.set_menu(m)
+        self._tick()   # populate the time rows immediately (and hide empty ones)
 
     def _tidy(self):
         n = tidy_windows()
