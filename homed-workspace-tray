@@ -59,6 +59,14 @@ def ws_num_for_name(name):
             return f[0]
     return None
 
+def current_ws():
+    # name of the active workspace ('*' marks it in column 2 of `wmctrl -d`)
+    for line in sh(["wmctrl", "-d"]).splitlines():
+        f = line.split(None, 9)
+        if len(f) >= 10 and f[1] == "*":
+            return f[9].strip()
+    return ""
+
 def _apply_ws(names):
     # Set NAMES before COUNT. If count rises before the names array holds the new
     # entry, xfwm auto-generates a default "Workspace N" label for the new slot.
