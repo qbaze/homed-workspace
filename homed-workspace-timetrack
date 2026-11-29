@@ -52,8 +52,27 @@ idle_s() {  # idle seconds, or 0 when idle-stop is off / unavailable
   [[ $IDLE_MAX -gt 0 ]] && command -v xprintidle >/dev/null 2>&1 || { echo 0; return; }
   echo $(( $(xprintidle 2>/dev/null || echo 0) / 1000 ))
 }
-start_tag() { timew start "$1" >/dev/null 2>&1 && cur_tag=$1; }
-stop_tag()  { timew stop      >/dev/null 2>&1; cur_tag=""; }
+# Phase = a second tag on the interval (e.g. "zevio presales"). It lives in timew
+# itself, not in any config: a client's current phase is the non-client tag on its
+# most recent interval, so a phase set once sticks across workspace switches.
+last_phase() {
+  timew export :month "$1" 2>/dev/null | python3 -c '
+import sys, json
+c = sys.argv[1]
+try: d = json.load(sys.stdin)
+except Exception: d = []
+p = ""
+if d:
+    extra = [t for t in (d[-1].get("tags") or []) if t != c]
+    p = extra[-1] if extra else ""
+print(p)
+' "$1" 2>/dev/null
+}
+start_tag() {
+  local p; p=$(last_phase "$1")
+  if timew start "$1" ${p:+"$p"} >/dev/null 2>&1; then cur_tag=$1; fi
+}
+stop_tag()  { timew stop >/dev/null 2>&1; cur_tag=""; }
 
 # Reconcile with any interval already open, so a restart doesn't fragment it.
 if [[ $(timew get dom.active 2>/dev/null) == 1 ]]; then

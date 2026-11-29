@@ -28,7 +28,7 @@ except Exception as e:
     sys.exit(f"timesum: cannot read timewarrior: {e}")
 
 now = datetime.datetime.now(datetime.timezone.utc)
-totals = {}
+groups = {}   # frozenset(tags) -> [display tags, seconds]; groups client+phase
 for iv in data:
     tags = iv.get("tags") or []
     start = tw_time(iv.get("start", ""))
@@ -36,17 +36,23 @@ for iv in data:
         continue
     end = tw_time(iv.get("end", "")) or now          # open interval -> up to now
     secs = max(0, (end - start).total_seconds())
-    totals[tags[0]] = totals.get(tags[0], 0) + secs
+    key = frozenset(tags)
+    if key in groups:
+        groups[key][1] += secs
+    else:
+        groups[key] = [list(tags), secs]             # keep first-seen order
 
 print(f"time tracked ({' '.join(rng)})\n")
-if not totals:
+if not groups:
     print("  (nothing tracked)")
 else:
-    w = max(len(k) for k in totals)
+    rows = sorted(groups.values(), key=lambda r: -r[1])    # most time first
+    labels = [" ".join(disp) for disp, _ in rows]
+    w = max(len(x) for x in labels)
     grand = 0
-    for k in sorted(totals, key=lambda k: -totals[k]):     # most time first
-        print(f"  {k:<{w}}   {hm(totals[k]):>7}")
-        grand += totals[k]
+    for (disp, secs), lab in zip(rows, labels):
+        print(f"  {lab:<{w}}   {hm(secs):>7}")
+        grand += secs
     print(f"  {'-' * (w + 10)}")
     print(f"  {'total':<{w}}   {hm(grand):>7}")
 print()
