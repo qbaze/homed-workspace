@@ -75,8 +75,14 @@ start_tag() {
 stop_tag()  { timew stop >/dev/null 2>&1; cur_tag=""; }
 
 # Reconcile with any interval already open, so a restart doesn't fragment it.
+# Pick the tag that is a homed client as cur_tag (the other tag, if any, is the
+# phase) — taking tag.1 blindly could grab the phase.
 if [[ $(timew get dom.active 2>/dev/null) == 1 ]]; then
-  cur_tag=$(timew get dom.active.tag.1 2>/dev/null | tr -d '"')
+  _cnt=$(timew get dom.active.tag.count 2>/dev/null || echo 0)
+  for ((_i = 1; _i <= ${_cnt:-0}; _i++)); do
+    _t=$(timew get "dom.active.tag.$_i" 2>/dev/null | tr -d '"')
+    if is_client "$_t"; then cur_tag=$_t; break; fi
+  done
 fi
 
 # Stop the open interval cleanly when the service is stopped (e.g. at logout),
