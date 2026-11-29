@@ -333,10 +333,9 @@ class Tray:
             m.append(mi)
         for name, state in clients:
             if state == "active":
-                mi = Gtk.MenuItem()
-                lbl = Gtk.Label(xalign=0); lbl.set_use_markup(True)
-                lbl.set_markup(f"<span foreground='#3cb371'>●</span>  {name}  —  switch")
-                mi.add(lbl)
+                # 🟢 instead of a colored ● — dbusmenu strips color markup, but the
+                # emoji carries its own color through plain text.
+                mi = Gtk.MenuItem(label=f"🟢  {name}  —  switch")
                 mi.connect("activate", lambda _w, n=name: switch_ws(n))
             elif state == "absent":
                 mi = Gtk.MenuItem(label=f"○  {name}  (home absent)")
