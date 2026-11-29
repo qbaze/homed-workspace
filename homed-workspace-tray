@@ -332,11 +332,9 @@ class Tray:
         self.stop_item = None
         self.total_items = {}
 
-        # group: active first, then inactive, then absent — each group alphabetical.
-        # Dim text headers mark the groups (dbusmenu doesn't reliably render
-        # separators in the XFCE tray; plain-text rows always show).
+        # group: active first, then inactive, then absent — each group alphabetical,
+        # with a separator between groups (only shows when >1 group is present).
         rank = {"active": 0, "absent": 2}
-        headers = {0: "— active —", 1: "— inactive —", 2: "— absent —"}
         clients = sorted(list_clients(), key=lambda c: (rank.get(c[1], 1), c[0]))
         cur = (current_ws() or "").strip()   # the workspace you're on right now
         self.active_items = {}
@@ -346,9 +344,8 @@ class Tray:
         prev = None
         for name, state in clients:
             r = rank.get(state, 1)
-            if r != prev:
-                h = Gtk.MenuItem(label=headers[r]); h.set_sensitive(False)
-                m.append(h)
+            if prev is not None and r != prev:
+                m.append(Gtk.SeparatorMenuItem())   # separate the groups
             prev = r
             # dbusmenu renders labels as plain text (no color markup, no color
             # emoji), so distinguish by glyph: ▶ current, ● active, ○ otherwise.
