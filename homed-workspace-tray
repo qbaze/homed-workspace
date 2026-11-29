@@ -15,7 +15,7 @@ for _name, _ver in (("AyatanaAppIndicator3", "0.1"), ("AppIndicator3", "0.1")):
         break
     except Exception:
         continue
-from gi.repository import Gtk, GLib
+from gi.repository import Gtk, GLib, Gio
 
 if _ind is None:
     import sys
@@ -183,10 +183,14 @@ def _fmt_secs(s):
     s = int(s); return f"{s // 3600:02d}:{(s % 3600) // 60:02d}"
 
 def _tw_time(s):
-    # timewarrior timestamps are UTC, e.g. 20261129T090953Z
+    # timewarrior timestamps are UTC, e.g. 20261129T090953Z (export/get format)
     try:
         return datetime.datetime.strptime(s, "%Y%m%dT%H%M%SZ").replace(
             tzinfo=datetime.timezone.utc)
+    except Exception:
+        pass
+    try:
+        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
     except Exception:
         return None
 
@@ -271,20 +275,34 @@ class Tray:
         self.total_items = {}
         self.time_parent = None
         self.rebuild()
-        # Refresh the time rows on menu open where the panel delivers that event
-        # (connected per-menu in rebuild). XFCE's StatusNotifier usually renders an
-        # exported copy and never fires it locally, so keep a slow timer as a net.
+        # Event-driven refresh, no polling: watch the timewarrior data dir via
+        # inotify (Gio, wired into the GLib loop) and refresh the time rows the
+        # instant timew records a start/stop. XFCE's StatusNotifier gives us no
+        # menu-open event, so this file watch is what keeps the rows current.
+        self._mon = None
         if shutil.which("timew"):
-            GLib.timeout_add_seconds(30, self._tick)
+            db = os.environ.get("TIMEWARRIORDB",
+                                os.path.expanduser("~/.local/share/timewarrior"))
+            try:
+                self._mon = Gio.File.new_for_path(os.path.join(db, "data")) \
+                    .monitor_directory(Gio.FileMonitorFlags.NONE, None)
+                self._mon.connect("changed", lambda *a: self._tick())
+            except Exception:
+                pass
 
     def _tick(self):
         # update the panel label + time submenu in place; never rebuild here
         try:
-            tag, dur = timew_status()
-            # live counter: panel label where supported, and always in the "Time" row
-            self.ind.set_label(f"{tag}  {dur}" if tag else "", "")
+            tag, _dur = timew_status()
+            # No polling -> show the start time ("od HH:MM"), not a ticking elapsed
+            since = ""
+            if tag:
+                st = _tw_time(sh(["timew", "get", "dom.active.start"]).strip())
+                since = st.astimezone().strftime("%H:%M") if st else "?"
+            label = f"{tag}  od {since}" if tag else ""
+            self.ind.set_label(label, "")              # panel, where supported
             if self.time_parent is not None:
-                self.time_parent.set_label(f"Time  —  {tag}  {dur}" if tag else "Time")
+                self.time_parent.set_label(f"Time  —  {label}" if tag else "Time")
             if self.stop_item is not None:
                 self.stop_item.set_sensitive(bool(tag))
             totals = timew_totals()
