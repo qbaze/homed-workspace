@@ -461,22 +461,27 @@ class Tray:
             cur_ws = (current_ws() or "").strip()
             cur_client = cur_ws if any(n == cur_ws and s == "active" for n, s in clients) else None
             curph = _client_phase(cur_client) if cur_client else ""
-            phases = list(PRESET_PHASES)
-            if cur_client:
-                for p in _recent_phases(cur_client):
-                    if p not in phases:
-                        phases.append(p)
+            customs = [p for p in (_recent_phases(cur_client) if cur_client else [])
+                       if p not in PRESET_PHASES]
+
+            def phase_item(p):                       # ● only on the current phase
+                it = Gtk.MenuItem(label=f"●  {p}" if p == curph else p)
+                it.connect("activate", lambda _w, pp=p: self._apply_phase(pp))
+                return it
+
             ph = Gtk.MenuItem(label="Phase")
             psub = Gtk.Menu()
-            for p in phases:
-                pit = Gtk.MenuItem(label=f"{'●' if p == curph else '○'}  {p}")
-                pit.connect("activate", lambda _w, pp=p: self._apply_phase(pp))
-                psub.append(pit)
+            for p in PRESET_PHASES:
+                psub.append(phase_item(p))
+            if customs:
+                psub.append(sep_item())              # separate defaults from custom
+                for p in customs:
+                    psub.append(phase_item(p))
             psub.append(sep_item())
             nit = Gtk.MenuItem(label="New phase…")
             nit.connect("activate", lambda *_: self._phase_dialog())
             psub.append(nit)
-            zit = Gtk.MenuItem(label=f"{'●' if cur_client and not curph else '○'}  No phase")
+            zit = Gtk.MenuItem(label="●  No phase" if (cur_client and not curph) else "No phase")
             zit.connect("activate", lambda *_: self._apply_phase(""))
             psub.append(zit)
             ph.set_submenu(psub)
