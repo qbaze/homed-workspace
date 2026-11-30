@@ -130,11 +130,28 @@ evaluate                     # settle initial state (daemon may start already on
 # workspace changes (instant) or, only while tracking, every IDLE_POLL seconds to
 # re-check idle. No busy polling; nothing at all while sitting on the main user.
 exec 3< <(watch_ws)
+last=$(date +%s)
 while :; do
   wait_s=86400                                   # effectively "sleep until a switch"
   # poll for idle while tracking, and also while paused (to catch activity resume)
   [[ $IDLE_MAX -gt 0 && ( -n $cur_tag || -n $idle_paused ) ]] && wait_s=$IDLE_POLL
   IFS= read -r -t "$wait_s" -u 3 _; rc=$?
   (( rc > 0 && rc <= 128 )) && { echo "watch_ws ended; restarting" >&2; exit 1; }  # EOF
+
+  # Suspend / clock jump: we woke far later than we waited. End any open interval
+  # at the pre-suspend time so the sleep isn't billed; resume is left to evaluate.
+  now=$(date +%s)
+  if (( now - last > wait_s + 30 )); then
+    if [[ -n $cur_tag ]]; then
+      log "$cur_tag suspend/gap $(( now - last ))s — ending at pre-suspend time"
+      jt=$(date -d "@$last" +%Y-%m-%dT%H:%M:%S)
+      stop_tag
+      timew modify end @1 "$jt" >/dev/null 2>&1 || true
+    else
+      log "resume after $(( now - last ))s gap"
+    fi
+  fi
+  last=$now
+
   evaluate                                       # rc 0 (switch) or >128 (idle tick)
 done
