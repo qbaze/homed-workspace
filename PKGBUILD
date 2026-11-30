@@ -11,6 +11,8 @@ depends=('bash' 'systemd' 'polkit' 'wmctrl' 'xorg-xhost' 'xfce4-terminal'
          'python-gobject' 'gtk3' 'python-cairo' 'python-xlib'
          'libnotify' 'libayatana-appindicator')
 optdepends=('pipewire-pulse: shared audio socket for client sessions (auto-configured)'
+            'xdg-desktop-portal: file-chooser dialogs in client apps (Brave download, VS Code add-folder)'
+            'xdg-desktop-portal-gtk: GTK backend for the file-chooser portal'
             'xorg-xprop: event-driven workspace notifications on X11 (else polling)'
             'xdotool: more robust active-workspace detection on X11'
             'timew: per-client time tracking (homed-workspace-timetrack)'
