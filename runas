@@ -77,9 +77,22 @@ esac
 ensure_audio
 xhost "+si:localuser:$target" >/dev/null
 
+# File-chooser dialogs (Brave download, VS Code "add folder", GTK/Electron apps)
+# go through xdg-desktop-portal, which is D-Bus-activated and so inherits the bus
+# *activation* environment, not our --setenv. Before exec'ing the app we push the
+# graphical env into the client's systemd/D-Bus activation environment so the
+# portal (and its backend, chosen by XDG_CURRENT_DESKTOP) can show windows.
+_desktop="${XDG_CURRENT_DESKTOP:-XFCE}"
+_session="${XDG_SESSION_TYPE:-x11}"
 exec machinectl shell --quiet \
   --setenv=DISPLAY="${DISPLAY}" \
+  --setenv=XDG_CURRENT_DESKTOP="${_desktop}" \
+  --setenv=XDG_SESSION_TYPE="${_session}" \
   --setenv=XDG_RUNTIME_DIR="/run/user/${tuid}" \
   --setenv=DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${tuid}/bus" \
   --setenv=PULSE_SERVER="unix:${SOCK}" \
-  "${target}@.host" /usr/bin/env "$@"
+  "${target}@.host" \
+  /bin/sh -c 'command -v dbus-update-activation-environment >/dev/null 2>&1 &&
+    dbus-update-activation-environment --systemd \
+      DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE >/dev/null 2>&1 || true
+    exec /usr/bin/env "$@"' sh "$@"

@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# homed-workspace-timesum — per-client time totals for a timewarrior range,
+# grouped by client (tag) with a grand total. Plain `timew summary` groups by
+# day and lists every interval; this aggregates per client instead.
+#
+# Usage: homed-workspace-timesum [RANGE]      RANGE defaults to :day
+#        e.g. :day  :week  :month  2026-11-01 - 2026-11-30
+import sys, json, subprocess, datetime
+
+rng = sys.argv[1:] or [":day"]
+
+def tw_time(s):
+    try:
+        return datetime.datetime.strptime(s, "%Y%m%dT%H%M%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+    except Exception:
+        return None
+
+def hm(secs):
+    secs = int(secs)
+    return f"{secs // 3600}:{(secs % 3600) // 60:02d}"
+
+try:
+    out = subprocess.run(["timew", "export", *rng],
+                         capture_output=True, text=True, timeout=15).stdout
+    data = json.loads(out or "[]")
+except Exception as e:
+    sys.exit(f"timesum: cannot read timewarrior: {e}")
+
+now = datetime.datetime.now(datetime.timezone.utc)
+groups = {}   # frozenset(tags) -> [display tags, seconds]; groups client+phase
+for iv in data:
+    tags = iv.get("tags") or []
+    start = tw_time(iv.get("start", ""))
+    if not tags or not start:
+        continue
+    end = tw_time(iv.get("end", "")) or now          # open interval -> up to now
+    secs = max(0, (end - start).total_seconds())
+    key = frozenset(tags)
+    if key in groups:
+        groups[key][1] += secs
+    else:
+        groups[key] = [list(tags), secs]             # keep first-seen order
+
+print(f"time tracked ({' '.join(rng)})\n")
+if not groups:
+    print("  (nothing tracked)")
+else:
+    rows = sorted(groups.values(), key=lambda r: -r[1])    # most time first
+    labels = [" ".join(disp) for disp, _ in rows]
+    w = max(len(x) for x in labels)
+    grand = 0
+    for (disp, secs), lab in zip(rows, labels):
+        print(f"  {lab:<{w}}   {hm(secs):>7}")
+        grand += secs
+    print(f"  {'-' * (w + 10)}")
+    print(f"  {'total':<{w}}   {hm(grand):>7}")
+print()

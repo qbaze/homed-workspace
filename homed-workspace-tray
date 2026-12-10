@@ -3,7 +3,7 @@
 # clients: click it to activate / switch / log out clients. Workspaces are
 # dynamic (activating creates the workspace, logging out removes it). Meant to
 # autostart in your session and sit in the XFCE panel's notification area.
-import gi, os, getpass, subprocess, threading, time
+import gi, os, getpass, subprocess, threading, time, shutil, json, datetime
 gi.require_version("Gtk", "3.0")
 # AppIndicator: prefer the maintained Ayatana fork, fall back to the old one.
 _ind = None
@@ -15,7 +15,7 @@ for _name, _ver in (("AyatanaAppIndicator3", "0.1"), ("AppIndicator3", "0.1")):
         break
     except Exception:
         continue
-from gi.repository import Gtk, GLib
+from gi.repository import Gtk, GLib, Gio
 
 if _ind is None:
     import sys
@@ -58,6 +58,20 @@ def ws_num_for_name(name):
         if len(f) >= 10 and f[9].strip() == name:
             return f[0]
     return None
+
+def current_ws():
+    # name of the active workspace ('*' marks it in column 2 of `wmctrl -d`)
+    for line in sh(["wmctrl", "-d"]).splitlines():
+        f = line.split(None, 9)
+        if len(f) >= 10 and f[1] == "*":
+            return f[9].strip()
+    return ""
+
+def sep_item():
+    # XFCE's StatusNotifier doesn't render GtkSeparatorMenuItem, so fake a divider
+    # with a dim, non-interactive line of box-drawing chars (plain text always shows).
+    it = Gtk.MenuItem(label="─" * 16); it.set_sensitive(False)
+    return it
 
 def _apply_ws(names):
     # Set NAMES before COUNT. If count rises before the names array holds the new
@@ -161,6 +175,106 @@ def client_state(name):
             return st
     return ""
 
+# --- timewarrior status (optional; set up by homed-workspace-timetrack) -------
+PRESET_PHASES = ["presales", "research"]   # always offered, plus recently-used
+
+def timew_status():
+    # (client, phase) while an interval is open, else (None, None). An interval is
+    # tagged with the client and optionally a phase; tell them apart by which tag
+    # is a known homed client.
+    if not shutil.which("timew"):
+        return (None, None)
+    if sh(["timew", "get", "dom.active"]).strip() != "1":
+        return (None, None)
+    try:
+        cnt = int(sh(["timew", "get", "dom.active.tag.count"]).strip() or "0")
+    except ValueError:
+        cnt = 0
+    tags = [sh(["timew", "get", f"dom.active.tag.{i}"]).strip().strip('"')
+            for i in range(1, cnt + 1)]
+    names = {n for n, _ in list_clients()}
+    client = next((t for t in tags if t in names), tags[0] if tags else None)
+    phase = next((t for t in tags if t != client), "")
+    return (client, phase)
+
+def _client_phase(client):
+    # current phase = the non-client tag on the client's most recent interval
+    if not client or not shutil.which("timew"):
+        return ""
+    try:
+        data = json.loads(sh(["timew", "export", ":month", client]) or "[]")
+    except Exception:
+        return ""
+    if data:
+        extra = [t for t in (data[-1].get("tags") or []) if t != client]
+        return extra[-1] if extra else ""
+    return ""
+
+def _recent_phases(client):
+    # distinct phases this client has used this month, most recent first
+    if not client or not shutil.which("timew"):
+        return []
+    try:
+        data = json.loads(sh(["timew", "export", ":month", client]) or "[]")
+    except Exception:
+        return []
+    seen = []
+    for iv in reversed(data):
+        for t in (iv.get("tags") or []):
+            if t != client and t not in seen:
+                seen.append(t)
+    return seen
+
+def set_phase(client, phase):
+    # re-tag the ongoing work: stop, then restart as "client [phase]"
+    phase = (phase or "").strip().replace(" ", "-")
+    sh(["timew", "stop"])
+    sh(["timew", "start", client, phase] if phase else ["timew", "start", client])
+
+def _fmt_secs(s):
+    s = int(s); return f"{s // 3600:02d}:{(s % 3600) // 60:02d}"
+
+def _tw_time(s):
+    # timewarrior timestamps are UTC, e.g. 20261129T090953Z (export/get format)
+    try:
+        return datetime.datetime.strptime(s, "%Y%m%dT%H%M%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+    except Exception:
+        pass
+    try:
+        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+def timew_totals():
+    # {client: (today_secs, month_secs)} from this month's intervals
+    if not shutil.which("timew"):
+        return {}
+    try:
+        data = json.loads(sh(["timew", "export", ":month"]) or "[]")
+    except Exception:
+        return {}
+    today = datetime.date.today()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    names = {n for n, _ in list_clients()}   # group by the client tag, not tags[0]
+    res = {}
+    for iv in data:
+        tags = iv.get("tags") or []
+        start = _tw_time(iv.get("start", ""))
+        if not tags or not start:
+            continue
+        client = next((t for t in tags if t in names), None)
+        if not client:
+            continue                          # non-client work (e.g. "internal")
+        end = _tw_time(iv.get("end", "")) or now      # open interval -> up to now
+        secs = max(0, (end - start).total_seconds())
+        td, mo = res.get(client, (0, 0))
+        mo += secs
+        if start.astimezone().date() == today:
+            td += secs
+        res[client] = (td, mo)
+    return res
+
 # --- actions (slow bits off the main loop) -----------------------------------
 def do_activate(name, after):
     subprocess.Popen(["xfce4-terminal", "-T", f"activate {name}",
@@ -183,6 +297,12 @@ def do_logout(name, after):
         # rule lets wheel run this helper via pkexec without a password.
         r = subprocess.run(["pkexec", "/usr/bin/homed-workspace-deactivate", name])
         if r.returncode == 0:
+            # the client's workspace is gone now; stop its clock explicitly instead
+            # of waiting for the daemon to notice the workspace vanished.
+            if shutil.which("timew"):
+                c, _ = timew_status()
+                if c == name:
+                    sh(["timew", "stop"])
             sync_ws()              # recompute from truth (drops this client + orphans)
         else:
             GLib.idle_add(notify, f"could not log out {name}")
@@ -208,18 +328,159 @@ class Tray:
             _ind.IndicatorCategory.APPLICATION_STATUS)
         self.ind.set_status(_ind.IndicatorStatus.ACTIVE)
         self.ind.set_title("Workspace clients")
+        # references to the dynamic time rows, refreshed in place on a timer so the
+        # menu never has to be rebuilt (rebuilding a shown AppIndicator menu makes
+        # it vanish under the pointer; set_label on existing items is safe). The
+        # live counter is the panel label next to the icon, set in _tick.
+        self.stop_item = None
+        self.total_items = {}
+        self.active_items = {}
+        self.time_parent = None
+        self._menu_client = None    # which client the Phase submenu was built for
+        self._client_set = None     # frozenset of (name,state); rebuild only when it changes
+        self.phase_items = {}       # phase-name -> MenuItem, re-marked in place by _tick
+        self.phase_none_item = None
         self.rebuild()
+        # Event-driven refresh, no polling: watch the timewarrior data dir via
+        # inotify (Gio, wired into the GLib loop) and refresh the time rows the
+        # instant timew records a start/stop. XFCE's StatusNotifier gives us no
+        # menu-open event, so this file watch is what keeps the rows current.
+        self._mon = None
+        if shutil.which("timew"):
+            db = os.environ.get("TIMEWARRIORDB",
+                                os.path.expanduser("~/.local/share/timewarrior"))
+            try:
+                self._mon = Gio.File.new_for_path(os.path.join(db, "data")) \
+                    .monitor_directory(Gio.FileMonitorFlags.NONE, None)
+                self._mon.connect("changed", lambda *a: self._tick())
+            except Exception:
+                pass
+        # Prune phantom workspaces left over from an unclean shutdown (power loss):
+        # XFCE restores the client workspace names from xfconf, but those clients
+        # aren't logged in. Reconcile to truth (main user + active clients) shortly
+        # after login, once xfwm has finished restoring them.
+        GLib.timeout_add_seconds(3, self._startup_sync)
+        # The menu is event-driven (inotify on timew), but a bare workspace switch
+        # writes nothing to timew during the debounce window, so nothing would wake
+        # the tray. Poll current_ws once a second (a cheap string compare; _tick only
+        # runs when it actually changed) so the Time label reacts to a switch at once.
+        self._last_ws = (current_ws() or "").strip()
+        GLib.timeout_add_seconds(1, self._poll_ws)
+
+    def _poll_ws(self):
+        try:
+            w = (current_ws() or "").strip()
+            if w != self._last_ws:
+                self._last_ws = w
+                self._tick()
+        except Exception:
+            pass
+        return True   # keep polling
+
+    def _startup_sync(self):
+        try:
+            sync_ws(); self.rebuild()
+        except Exception:
+            pass
+        return False   # one-shot
+
+    def _tick(self):
+        # refresh labels in place; rebuild only when the current client changes
+        try:
+            cur = (current_ws() or "").strip()
+            if shutil.which("timew"):
+                # Rebuild ONLY when the set of clients actually changes (a login,
+                # logout or activation) — never on a mere workspace switch. We're on
+                # the "show"/inotify path here, so a set_menu() would land exactly as
+                # the panel pops the menu open, and the click would then open an empty
+                # menu (the intermittent "icon does nothing" bug). A workspace switch
+                # changes the current client but not the set, so it only re-marks the
+                # Phase submenu in place.
+                clients = list_clients()
+                setkey = frozenset(clients)
+                if setkey != self._client_set:
+                    self._client_set = setkey
+                    GLib.idle_add(self.rebuild)
+                    return True
+                cc = cur if any(n == cur and s == "active" for n, s in clients) else None
+                if cc != self._menu_client:
+                    self._mark_phases(cc)
+                    self._menu_client = cc
+            client, phase = timew_status()
+            # During the daemon's debounce window timew hasn't started the new client
+            # yet; show the client/phase of the workspace we're on now so the label
+            # reacts to the switch at once (billing still waits for the daemon).
+            pending = False
+            if not client and shutil.which("timew"):
+                cw = cur if self._is_active_client(cur) else None
+                if cw:
+                    client, phase, pending = cw, _client_phase(cw), True
+            # No polling -> show the start time ("od HH:MM"), not a ticking elapsed
+            since = ""
+            if client and not pending:
+                st = _tw_time(sh(["timew", "get", "dom.active.start"]).strip())
+                since = st.astimezone().strftime("%H:%M") if st else "?"
+            who = f"{client}/{phase}" if (client and phase) else (client or "")
+            if not client:
+                label = ""
+            elif pending:
+                label = f"{who}  …"           # tracking starts once it settles
+            else:
+                label = f"{who}  od {since}"
+            self.ind.set_label(label, "")              # panel, where supported
+            if self.time_parent is not None:
+                self.time_parent.set_label(f"Time  —  {label}" if client else "Time")
+            if self.stop_item is not None:
+                self.stop_item.set_sensitive(bool(client))
+            # marker on client rows: ▶ current (no "switch"), ● other active
+            for name, mi in self.active_items.items():
+                mi.set_label(f"▶  {name}" if name == cur else f"●  {name}  —  switch")
+            totals = timew_totals()
+            for name, it in self.total_items.items():
+                td, mo = totals.get(name, (0, 0))
+                if mo > 0:
+                    # self-describing (dbusmenu renders plain text, so columns can't
+                    # align); the tracked client stays bright, the rest dimmed.
+                    it.set_label(f"{name} — today {_fmt_secs(td)} · month {_fmt_secs(mo)}")
+                    it.set_sensitive(name == client)
+                    it.set_visible(True)
+                else:
+                    it.set_visible(False)
+        except Exception:
+            pass
+        return True   # keep ticking
 
     def rebuild(self):
         m = Gtk.Menu()
-        clients = list_clients()
+        self.stop_item = None
+        self.total_items = {}
+        self.phase_items = {}
+        self.phase_none_item = None
+
+        # group: active first, then inactive, then absent — each group alphabetical,
+        # with a separator between groups (only shows when >1 group is present).
+        rank = {"active": 0, "absent": 2}
+        clients = sorted(list_clients(), key=lambda c: (rank.get(c[1], 1), c[0]))
+        cur = (current_ws() or "").strip()   # the workspace you're on right now
+        self._client_set = frozenset(clients)
+        self.active_items = {}
         if not clients:
             mi = Gtk.MenuItem(label="(no homed clients)"); mi.set_sensitive(False)
             m.append(mi)
+        prev = None
         for name, state in clients:
+            r = rank.get(state, 1)
+            if prev is not None and r != prev:
+                m.append(sep_item())   # separate the groups
+            prev = r
+            # dbusmenu renders labels as plain text (no color markup, no color
+            # emoji), so distinguish by glyph: ▶ current, ● active, ○ otherwise.
             if state == "active":
-                mi = Gtk.MenuItem(label=f"●  {name}  —  switch")
+                # the current workspace (▶) gets no "switch" — you're already there
+                mi = Gtk.MenuItem(label=f"▶  {name}" if name == cur
+                                  else f"●  {name}  —  switch")
                 mi.connect("activate", lambda _w, n=name: switch_ws(n))
+                self.active_items[name] = mi
             elif state == "absent":
                 mi = Gtk.MenuItem(label=f"○  {name}  (home absent)")
                 mi.set_sensitive(False)
@@ -230,7 +491,7 @@ class Tray:
 
         active = [n for n, s in clients if s == "active"]
         if active:
-            m.append(Gtk.SeparatorMenuItem())
+            m.append(sep_item())
             out = Gtk.MenuItem(label="Log out a client")
             sub = Gtk.Menu()
             for n in active:
@@ -240,7 +501,63 @@ class Tray:
             out.set_submenu(sub)
             m.append(out)
 
-        m.append(Gtk.SeparatorMenuItem())
+        # time tracking -> its own submenu; the live counter sits in the panel label.
+        # Per-client today/month rows are filled + shown/hidden by _tick().
+        if shutil.which("timew"):
+            m.append(sep_item())
+            self.time_parent = Gtk.MenuItem(label="Time")   # label gets the live counter
+            sub = Gtk.Menu()
+            for name, _st in clients:
+                it = Gtk.MenuItem(label=name); it.set_sensitive(False)
+                self.total_items[name] = it
+                sub.append(it)
+            if clients:
+                sub.append(sep_item())
+            self.stop_item = Gtk.MenuItem(label="Stop tracking")
+            self.stop_item.connect("activate", lambda *_: (sh(["timew", "stop"]), self._tick()))
+            sub.append(self.stop_item)
+
+            # Phase ▸ — set a second tag (e.g. presales) on the current client's work.
+            # Always enabled; target client resolved live on click. The ● marks the
+            # current phase and recently-used phases are listed; both reflect the
+            # client you're on at build time, so _apply_phase rebuilds after a change.
+            sub.append(sep_item())
+            cur_ws = (current_ws() or "").strip()
+            cur_client = cur_ws if any(n == cur_ws and s == "active" for n, s in clients) else None
+            self._menu_client = cur_client   # remember what the Phase submenu is built for
+            curph = _client_phase(cur_client) if cur_client else ""
+            customs = [p for p in (_recent_phases(cur_client) if cur_client else [])
+                       if p not in PRESET_PHASES]
+
+            def phase_item(p):                       # ● only on the current phase
+                it = Gtk.MenuItem(label=f"●  {p}" if p == curph else p)
+                it.connect("activate", lambda _w, pp=p: self._apply_phase(pp))
+                self.phase_items[p] = it             # re-marked in place by _tick
+                return it
+
+            ph = Gtk.MenuItem(label="Phase")
+            psub = Gtk.Menu()
+            for p in PRESET_PHASES:
+                psub.append(phase_item(p))
+            if customs:
+                psub.append(sep_item())              # separate defaults from custom
+                for p in customs:
+                    psub.append(phase_item(p))
+            psub.append(sep_item())
+            nit = Gtk.MenuItem(label="New phase…")
+            nit.connect("activate", lambda *_: self._phase_dialog())
+            psub.append(nit)
+            zit = Gtk.MenuItem(label="●  No phase" if (cur_client and not curph) else "No phase")
+            zit.connect("activate", lambda *_: self._apply_phase(""))
+            self.phase_none_item = zit
+            psub.append(zit)
+            ph.set_submenu(psub)
+            sub.append(ph)
+
+            self.time_parent.set_submenu(sub)
+            m.append(self.time_parent)
+
+        m.append(sep_item())
         t = Gtk.MenuItem(label="Tidy windows to workspaces")
         t.connect("activate", lambda *_: self._tidy())
         m.append(t)
@@ -249,8 +566,59 @@ class Tray:
         q = Gtk.MenuItem(label="Quit"); q.connect("activate", lambda *_: Gtk.main_quit())
         m.append(q)
 
+        if shutil.which("timew"):
+            m.connect("show", lambda *_: self._tick())   # best-effort refresh on open
         m.show_all()
         self.ind.set_menu(m)
+        self._tick()   # populate the time rows immediately (and hide empty ones)
+
+    def _is_active_client(self, name):
+        return bool(name) and any(n == name and s == "active" for n, s in list_clients())
+
+    def _mark_phases(self, cc):
+        # Move the ● marker to the current client's phase without rebuilding the menu
+        # (set_label on existing items is safe; set_menu while shown is not). Preset
+        # phases are always present; a client's custom phases appear on next rebuild.
+        curph = _client_phase(cc) if cc else ""
+        for p, it in self.phase_items.items():
+            try:
+                it.set_label(f"●  {p}" if p == curph else p)
+            except Exception:
+                pass
+        if self.phase_none_item is not None:
+            try:
+                self.phase_none_item.set_label(
+                    "●  No phase" if (cc and not curph) else "No phase")
+            except Exception:
+                pass
+
+    def _apply_phase(self, phase):
+        cur = (current_ws() or "").strip()
+        if not self._is_active_client(cur):
+            notify("switch to a client workspace to set its phase"); return
+        # run timew off the UI thread (stop+start is ~1-2s); rebuild to refresh the
+        # ● marker and pick up a newly-named phase.
+        def worker():
+            set_phase(cur, phase)
+            GLib.idle_add(self.rebuild)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _phase_dialog(self):
+        cur = (current_ws() or "").strip()
+        if not self._is_active_client(cur):
+            notify("switch to a client workspace to set its phase"); return
+        d = Gtk.Dialog(title=f"Phase for {cur}")
+        d.set_modal(True); d.set_keep_above(True)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        d.add_button("Set", Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        e = Gtk.Entry(); e.set_text(_client_phase(cur)); e.set_activates_default(True)
+        box = d.get_content_area(); box.set_spacing(6); box.set_border_width(8)
+        box.add(Gtk.Label(label="Phase name (blank = none):")); box.add(e)
+        box.show_all()
+        resp = d.run(); txt = e.get_text(); d.destroy()
+        if resp == Gtk.ResponseType.OK:
+            self._apply_phase(txt)
 
     def _tidy(self):
         n = tidy_windows()

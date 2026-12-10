@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# homed-workspace-timetrack — per-client time tracking tied to workspace switches.
+# Timewarrior tags each interval with the client (= the workspace / home name) you
+# are on: switch onto a client's workspace and the clock starts for that client,
+# switch away and it stops. Data lives in YOUR (the main user's) ~/.timewarrior,
+# never in a client home — so it survives `homectl remove` and stays private to
+# you. Meant to run as a `systemctl --user` service (opt-in), like notify/overlay.
+#
+# Workspace switches are detected event-driven (watch_ws / xprop -spy on X11) —
+# no polling. The only periodic work is the idle check, and only while an interval
+# is open; on the main workspace the daemon just sleeps on the event stream.
+#
+# Config (env — set in the unit, ~/.config/environment.d/*.conf, or a drop-in):
+#   HW_TIMETRACK_IDLE=600     pause tracking after this many idle seconds
+#                             (X11 only, needs xprintidle); 0 disables idle-stop
+#   HW_TIMETRACK_POLL=30      idle re-check interval while tracking (only bounds how
+#                             fast idle is noticed; switches are already instant)
+#   HW_TIMETRACK_SETTLE=5     a workspace must be held this long to be counted, so
+#                             flying through workspaces records nothing
+#   HW_TIMETRACK_IGNORE=""    space-separated workspace names to never track
+set -uo pipefail
+
+_LIB=/usr/lib/homed-workspace/lib.sh
+[[ -r $_LIB ]] || _LIB="$(dirname "$(readlink -f "$0")")/lib/lib.sh"
+# shellcheck source=/dev/null
+source "$_LIB"   # is_client, current_ws
+
+command -v timew >/dev/null 2>&1 || {
+  echo "timetrack: timewarrior (timew) is not installed" >&2; exit 1; }
+
+IDLE_MAX=${HW_TIMETRACK_IDLE:-600}
+IDLE_POLL=${HW_TIMETRACK_POLL:-30}    # idle re-check cadence while tracking
+SETTLE=${HW_TIMETRACK_SETTLE:-5}      # hold a workspace this long before it counts
+IGNORE=" ${HW_TIMETRACK_IGNORE:-} "   # padded so *" name "* matching is exact
+
+# --- attach to the graphical session (wmctrl/xdotool/xprintidle need DISPLAY) --
+# The user manager often starts before X and without DISPLAY/XAUTHORITY; discover
+# them and exit non-zero if X isn't up yet (Restart=always makes systemd retry).
+if [[ -z ${WAYLAND_DISPLAY:-} && -z ${SWAYSOCK:-} ]]; then
+  if [[ -z ${DISPLAY:-} ]]; then
+    for s in /tmp/.X11-unix/X*; do [[ -S $s ]] && { export DISPLAY=":${s##*/X}"; break; }; done
+  fi
+  [[ -n ${DISPLAY:-} ]] || { echo "no X display yet; will retry" >&2; exit 1; }
+  if [[ -z ${XAUTHORITY:-} || ! -r ${XAUTHORITY:-} ]]; then
+    for c in "$XDG_RUNTIME_DIR"/xauth_* "$HOME/.Xauthority"; do
+      [[ -r $c ]] && { export XAUTHORITY="$c"; break; }
+    done
+  fi
+fi
+
+me=$(id -un)
+cur_tag=""
+idle_paused=""        # client whose clock we paused for idle (so we can resume it)
+
+log() { printf 'timetrack: %s\n' "$*" >&2; }   # -> journal (journalctl --user -u ...)
+
+idle_s() {  # idle seconds, or 0 when idle-stop is off / unavailable
+  [[ $IDLE_MAX -gt 0 ]] && command -v xprintidle >/dev/null 2>&1 || { echo 0; return; }
+  echo $(( $(xprintidle 2>/dev/null || echo 0) / 1000 ))
+}
+# Phase = a second tag on the interval (e.g. "zevio presales"). It lives in timew
+# itself, not in any config: a client's current phase is the non-client tag on its
+# most recent interval, so a phase set once sticks across workspace switches.
+last_phase() {
+  timew export :month "$1" 2>/dev/null | python3 -c '
+import sys, json
+c = sys.argv[1]
+try: d = json.load(sys.stdin)
+except Exception: d = []
+p = ""
+if d:
+    extra = [t for t in (d[-1].get("tags") or []) if t != c]
+    p = extra[-1] if extra else ""
+print(p)
+' "$1" 2>/dev/null
+}
+start_tag() {
+  local p; p=$(last_phase "$1")
+  if timew start "$1" ${p:+"$p"} >/dev/null 2>&1; then cur_tag=$1; fi
+}
+stop_tag()  { timew stop >/dev/null 2>&1; cur_tag=""; }
+
+# Reconcile with any interval already open, so a restart doesn't fragment it.
+# Pick the tag that is a homed client as cur_tag (the other tag, if any, is the
+# phase) — taking tag.1 blindly could grab the phase.
+if [[ $(timew get dom.active 2>/dev/null) == 1 ]]; then
+  _cnt=$(timew get dom.active.tag.count 2>/dev/null || echo 0)
+  for ((_i = 1; _i <= ${_cnt:-0}; _i++)); do
+    _t=$(timew get "dom.active.tag.$_i" 2>/dev/null | tr -d '"')
+    if is_client "$_t"; then cur_tag=$_t; break; fi
+  done
+fi
+
+# Stop the open interval cleanly when the service is stopped (e.g. at logout),
+# so time doesn't keep accruing after the session ends.
+trap 'stop_tag; exit 0' TERM INT
+
+# Decide what should be tracked for the currently active workspace.
+evaluate() {
+  local ws target="" idle=0
+  ws=$(current_ws 2>/dev/null || true)
+  if [[ -n $ws && $ws != "$me" && $IGNORE != *" $ws "* ]] && is_client "$ws"; then
+    target=$ws
+  fi
+  [[ $IDLE_MAX -gt 0 ]] && idle=$(idle_s)
+
+  if [[ $IDLE_MAX -gt 0 && -n $target && $idle -ge $IDLE_MAX ]]; then
+    if [[ -n $cur_tag ]]; then               # active on a client but idle -> pause
+      log "$cur_tag paused (idle ${idle}s)"
+      idle_paused=$cur_tag
+      stop_tag
+      # backdate the end to when idle actually began, so the AFK time (everything
+      # from idle-start until we noticed) isn't counted. Harmless no-op if that
+      # would put the end before the interval's start.
+      local t; t=$(date -d "@$(( $(date +%s) - idle ))" +%Y-%m-%dT%H:%M:%S)
+      timew modify end @1 "$t" >/dev/null 2>&1 || true
+    fi
+  elif [[ -n $target ]]; then
+    if [[ $target != "$cur_tag" ]]; then      # active -> (re)start this client
+      start_tag "$target"
+      [[ $idle_paused == "$target" ]] && log "$target resumed"
+      idle_paused=""
+    fi
+  else
+    [[ -n $cur_tag ]] && stop_tag             # off any client ws -> stop
+    idle_paused=""
+  fi
+}
+
+evaluate                     # settle initial state (daemon may start already on a client)
+
+# Event loop: block on the workspace-change stream, waking either when the active
+# workspace changes (instant) or, only while tracking, every IDLE_POLL seconds to
+# re-check idle. No busy polling; nothing at all while sitting on the main user.
+exec 3< <(watch_ws)
+last=$(date +%s)
+pending=0        # a switch just happened; wait for the flipping to settle
+while :; do
+  # While settling after a switch, wait only SETTLE seconds of quiet before acting;
+  # otherwise sleep until the next switch (or poll IDLE_POLL while tracking/paused).
+  if (( pending )); then
+    wait_s=$SETTLE
+  else
+    wait_s=86400
+    [[ $IDLE_MAX -gt 0 && ( -n $cur_tag || -n $idle_paused ) ]] && wait_s=$IDLE_POLL
+  fi
+  IFS= read -r -t "$wait_s" -u 3 _; rc=$?
+  (( rc > 0 && rc <= 128 )) && { echo "watch_ws ended; restarting" >&2; exit 1; }  # EOF
+
+  # Suspend / clock jump: we woke far later than we waited. End any open interval
+  # at the pre-suspend time so the sleep isn't billed; resume is left to evaluate.
+  now=$(date +%s)
+  if (( now - last > wait_s + 30 )); then
+    if [[ -n $cur_tag ]]; then
+      log "$cur_tag suspend/gap $(( now - last ))s — ending at pre-suspend time"
+      jt=$(date -d "@$last" +%Y-%m-%dT%H:%M:%S)
+      stop_tag
+      timew modify end @1 "$jt" >/dev/null 2>&1 || true
+    else
+      log "resume after $(( now - last ))s gap"
+    fi
+  fi
+  last=$now
+
+  # A switch (rc 0) only arms the debounce — we act on the following quiet period,
+  # so flying through intermediate workspaces never records a few-second interval.
+  if (( rc == 0 )); then
+    pending=1
+  else
+    pending=0
+    evaluate                                     # settled on a workspace, or idle tick
+  fi
+done
