@@ -360,6 +360,22 @@ class Tray:
         # aren't logged in. Reconcile to truth (main user + active clients) shortly
         # after login, once xfwm has finished restoring them.
         GLib.timeout_add_seconds(3, self._startup_sync)
+        # The menu is event-driven (inotify on timew), but a bare workspace switch
+        # writes nothing to timew during the debounce window, so nothing would wake
+        # the tray. Poll current_ws once a second (a cheap string compare; _tick only
+        # runs when it actually changed) so the Time label reacts to a switch at once.
+        self._last_ws = (current_ws() or "").strip()
+        GLib.timeout_add_seconds(1, self._poll_ws)
+
+    def _poll_ws(self):
+        try:
+            w = (current_ws() or "").strip()
+            if w != self._last_ws:
+                self._last_ws = w
+                self._tick()
+        except Exception:
+            pass
+        return True   # keep polling
 
     def _startup_sync(self):
         try:
@@ -391,13 +407,26 @@ class Tray:
                     self._mark_phases(cc)
                     self._menu_client = cc
             client, phase = timew_status()
+            # During the daemon's debounce window timew hasn't started the new client
+            # yet; show the client/phase of the workspace we're on now so the label
+            # reacts to the switch at once (billing still waits for the daemon).
+            pending = False
+            if not client and shutil.which("timew"):
+                cw = cur if self._is_active_client(cur) else None
+                if cw:
+                    client, phase, pending = cw, _client_phase(cw), True
             # No polling -> show the start time ("od HH:MM"), not a ticking elapsed
             since = ""
-            if client:
+            if client and not pending:
                 st = _tw_time(sh(["timew", "get", "dom.active.start"]).strip())
                 since = st.astimezone().strftime("%H:%M") if st else "?"
             who = f"{client}/{phase}" if (client and phase) else (client or "")
-            label = f"{who}  od {since}" if client else ""
+            if not client:
+                label = ""
+            elif pending:
+                label = f"{who}  …"           # tracking starts once it settles
+            else:
+                label = f"{who}  od {since}"
             self.ind.set_label(label, "")              # panel, where supported
             if self.time_parent is not None:
                 self.time_parent.set_label(f"Time  —  {label}" if client else "Time")
